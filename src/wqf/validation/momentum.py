@@ -1,17 +1,20 @@
-"""Causal Momentum validation on top of the Issue #9 backtest engine.
+"""Causal single-asset Momentum validation using the existing backtest engine.
 
-This long/flat single-asset rule is an illustrative reference, not a
-committee-approved strategy. Train-only selection precedes OOS evaluation.
+This is a testable reference rule, not a committee-approved allocation model.
+For session t, the signal reads closes through t, then executes at t+1 open.
+Candidate parameter selection reads *training sessions only*. No test-period
+observations are used for fitting, selection or historical signal decisions.
 """
+
 from __future__ import annotations
 
 import csv
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from typing import Iterable
 
 from wqf.backtest.costs import CostRates
 from wqf.backtest.engine import MarketBar, TargetSignal, run_backtest
@@ -20,7 +23,8 @@ from wqf.backtest.ledger import BacktestResult, DailySnapshot
 
 @dataclass(frozen=True)
 class ValidationSplit:
-    """Inclusive train_end and validation_end; test follows validation_end."""
+    """Exclusive chronological boundaries: train <= train_end < validation <= val_end < test."""
+
     train_end: date
     validation_end: date
 
@@ -34,28 +38,33 @@ class ValidationSplit:
         ordered = tuple(days)
         if not ordered or tuple(sorted(set(ordered))) != ordered:
             raise ValueError("Sessions must be nonempty, unique and chronologically ordered")
-        groups = {
-            "train": tuple(d for d in ordered if d <= self.train_end),
-            "validation": tuple(d for d in ordered if self.train_end < d <= self.validation_end),
-            "test": tuple(d for d in ordered if d > self.validation_end),
+        partitions = {
+            "train": tuple(day for day in ordered if day <= self.train_end),
+            "validation": tuple(
+                day for day in ordered if self.train_end < day <= self.validation_end
+            ),
+            "test": tuple(day for day in ordered if day > self.validation_end),
         }
-        if any(not subset for subset in groups.values()):
+        if any(not days for days in partitions.values()):
             raise ValueError("Training, validation and test periods must be nonempty")
-        return groups
+        return partitions
 
 
 @dataclass(frozen=True)
 class MomentumParameters:
     lookback: int
-    threshold: Decimal = Decimal("0")
+    threshold: Decimal = Decimal(0)
     target_quantity: int = 1
 
     def __post_init__(self) -> None:
         if type(self.lookback) is not int or self.lookback < 1:
             raise ValueError("lookback must be a positive integer")
-        if (not isinstance(self.threshold, Decimal)
-                or not self.threshold.is_finite() or self.threshold < 0):
-            raise ValueError("threshold must be finite and nonnegative Decimal")
+        if (
+            not isinstance(self.threshold, Decimal)
+            or not self.threshold.is_finite()
+            or self.threshold < 0
+        ):
+            raise ValueError("threshold must be a finite nonnegative Decimal")
         if type(self.target_quantity) is not int or self.target_quantity <= 0:
             raise ValueError("target_quantity must be a positive integer")
 
@@ -76,9 +85,12 @@ class PeriodMetrics:
 
     def as_dict(self) -> dict[str, str | int]:
         return {
-            "period": self.period, "start": self.start.isoformat(),
-            "end": self.end.isoformat(), "sessions": self.sessions,
-            "start_nav": str(self.start_nav), "end_nav": str(self.end_nav),
+            "period": self.period,
+            "start": self.start.isoformat(),
+            "end": self.end.isoformat(),
+            "sessions": self.sessions,
+            "start_nav": str(self.start_nav),
+            "end_nav": str(self.end_nav),
             "return_pct": str(self.return_pct),
             "max_drawdown_pct": str(self.max_drawdown_pct),
             "trade_count": self.trade_count,
@@ -96,14 +108,15 @@ class ValidationReport:
     signals: tuple[TargetSignal, ...]
 
 
-def _ordered_bars(bars: Iterable[MarketBar]) -> tuple[MarketBar, ...]:
-    values = tuple(bars)
-    if not values or any(not isinstance(b, MarketBar) for b in values):
-        raise ValueError("At least one valid MarketBar is required")
-    values = tuple(sorted(values, key=lambda bar: bar.session))
-    if len({b.asset for b in values}) != 1:
+def _single_asset_bars(bars: Iterable[MarketBar]) -> tuple[MarketBar, ...]:
+    values = tuple(sorted(bars, key=lambda bar: bar.session))
+    if not values:
+        raise ValueError("At least one bar is required")
+    if any(not isinstance(bar, MarketBar) for bar in values):
+        raise TypeError("bars must contain MarketBar")
+    if len({bar.asset for bar in values}) != 1:
         raise ValueError("Reference Momentum validation requires exactly one asset")
-    if len({b.session for b in values}) != len(values):
+    if len({bar.session for bar in values}) != len(values):
         raise ValueError("Duplicate market session")
     return values
 
@@ -111,46 +124,74 @@ def _ordered_bars(bars: Iterable[MarketBar]) -> tuple[MarketBar, ...]:
 def build_momentum_signals(
     bars: Iterable[MarketBar], parameters: MomentumParameters
 ) -> tuple[TargetSignal, ...]:
-    """Trailing close[t]/close[t-lookback]-1; execute at next open.
+    """No signal before full lookback; never decide on last unexecutable bar.
 
-    Do not issue signals without full history or on the last session.
+    Compute trailing return close[t]/close[t-lookback]-1 (inclusive of t).
+    The target is long or flat; there is no implicit short/leverage policy.
     """
-    ordered = _ordered_bars(bars)
+    ordered = _single_asset_bars(bars)
     signals = []
-    for i in range(parameters.lookback, len(ordered) - 1):
-        trailing = ordered[i].close_price / ordered[i - parameters.lookback].close_price - 1
-        qty = parameters.target_quantity if trailing > parameters.threshold else 0
-        signals.append(TargetSignal(
-            decision_date=ordered[i].session,
-            available_at=ordered[i].session,
-            strategy="momentum_reference",
-            asset=ordered[i].asset,
-            target_quantity=qty,
-        ))
+    for index in range(parameters.lookback, len(ordered) - 1):
+        current = ordered[index]
+        past = ordered[index - parameters.lookback]
+        trailing_return = current.close_price / past.close_price - Decimal(1)
+        position = parameters.target_quantity if trailing_return > parameters.threshold else 0
+        signals.append(
+            TargetSignal(
+                decision_date=current.session,
+                available_at=current.session,
+                strategy="momentum_reference",
+                asset=current.asset,
+                target_quantity=position,
+            )
+        )
     return tuple(signals)
 
 
 def _metrics(
-    name: str, selected: tuple[DailySnapshot, ...],
-    baseline: Decimal, result: BacktestResult
+    label: str,
+    selected: tuple[DailySnapshot, ...],
+    baseline: Decimal,
+    result: BacktestResult,
 ) -> PeriodMetrics:
     if baseline <= 0:
         raise ValueError("Period baseline NAV must be positive")
-    peak = baseline
-    drawdown = Decimal(0)
-    for snap in selected:
-        peak = max(peak, snap.nav)
-        drawdown = min(drawdown, snap.nav / peak - 1)
-    days = {snap.session for snap in selected}
+    navs = (baseline, *(snapshot.nav for snapshot in selected))
+    peak = navs[0]
+    max_drawdown = Decimal(0)
+    for nav in navs[1:]:
+        peak = max(peak, nav)
+        max_drawdown = min(max_drawdown, nav / peak - Decimal(1))
+    days = {snapshot.session for snapshot in selected}
     return PeriodMetrics(
-        period=name, start=selected[0].session, end=selected[-1].session,
-        sessions=len(selected), start_nav=baseline, end_nav=selected[-1].nav,
-        return_pct=(selected[-1].nav / baseline - 1) * 100,
-        max_drawdown_pct=drawdown * 100,
-        trade_count=sum(e.kind == "trade" and e.session in days for e in result.events),
-        transaction_costs=sum((s.transaction_costs for s in selected), Decimal(0)),
-        borrow_costs=sum((s.borrow_costs for s in selected), Decimal(0)),
+        period=label,
+        start=selected[0].session,
+        end=selected[-1].session,
+        sessions=len(selected),
+        start_nav=baseline,
+        end_nav=selected[-1].nav,
+        return_pct=(selected[-1].nav / baseline - Decimal(1)) * 100,
+        max_drawdown_pct=max_drawdown * 100,
+        trade_count=sum(event.kind == "trade" and event.session in days for event in result.events),
+        transaction_costs=sum((snap.transaction_costs for snap in selected), Decimal(0)),
+        borrow_costs=sum((snap.borrow_costs for snap in selected), Decimal(0)),
     )
+
+
+def _period_metrics(
+    result: BacktestResult, split: ValidationSplit, starting_cash: Decimal
+) -> tuple[PeriodMetrics, ...]:
+    snapshots = result.snapshots
+    dates = tuple(snapshot.session for snapshot in snapshots)
+    partitions = split.partition(dates)
+    by_date = {snapshot.session: snapshot for snapshot in snapshots}
+    output = []
+    previous_nav = starting_cash
+    for label, days in partitions.items():
+        selected = tuple(by_date[day] for day in days)
+        output.append(_metrics(label, selected, previous_nav, result))
+        previous_nav = selected[-1].nav
+    return tuple(output)
 
 
 def run_momentum_validation(
@@ -161,52 +202,50 @@ def run_momentum_validation(
     starting_cash: Decimal,
     rates: CostRates,
 ) -> ValidationReport:
-    """Select on train only; evaluate with a continuous portfolio across periods.
+    """Fit only on training data; then run one continuous causal portfolio.
 
-    Candidate with highest net training return wins. Ties keep input order.
-    Validation/test never change the fitted parameters. Warmup observations
-    are historical, never future, and the engine executes at next-session open.
+    Candidate selection maximizes net training return, ties resolved by input
+    order. Validation/test are never used to choose a parameter. Continuous
+    backtesting keeps holdings and costs across period boundaries. Returns are
+    calculated from the *prior period's final NAV*, never reset to initial cash.
     """
-    ordered = _ordered_bars(bars)
+    ordered = _single_asset_bars(bars)
     if not isinstance(starting_cash, Decimal) or starting_cash <= 0:
         raise ValueError("starting_cash must be a positive Decimal")
-    if not isinstance(rates, CostRates):
-        raise TypeError("rates must be CostRates")
-    partitions = split.partition(tuple(b.session for b in ordered))
-    train_days = set(partitions["train"])
-    training = tuple(b for b in ordered if b.session in train_days)
+    partitions = split.partition(tuple(bar.session for bar in ordered))
+    train_end = partitions["train"][-1]
+    training = tuple(bar for bar in ordered if bar.session <= train_end)
     options = tuple(candidates)
     if not options or any(not isinstance(p, MomentumParameters) for p in options):
         raise ValueError("Provide at least one valid MomentumParameters candidate")
     if any(p.lookback >= len(training) - 1 for p in options):
-        raise ValueError("Training set must allow an executable signal per candidate")
-    chosen = None
+        raise ValueError("Training set must allow at least one executable signal per candidate")
+    if not isinstance(rates, CostRates):
+        raise TypeError("rates must be CostRates")
+
+    best = None
     best_return = None
     for params in options:
-        signals = build_momentum_signals(training, params)
-        trained = run_backtest(training, signals, starting_cash=starting_cash, rates=rates)
-        ret = trained.snapshots[-1].nav / starting_cash - 1
-        if best_return is None or ret > best_return:
-            chosen, best_return = params, ret
-    assert chosen is not None
-    signals = build_momentum_signals(ordered, chosen)
+        candidate_signals = build_momentum_signals(training, params)
+        train_result = run_backtest(
+            training, candidate_signals, starting_cash=starting_cash, rates=rates
+        )
+        training_return = train_result.snapshots[-1].nav / starting_cash - Decimal(1)
+        if best_return is None or training_return > best_return:
+            best, best_return = params, training_return
+
+    assert best is not None
+    signals = build_momentum_signals(ordered, best)
     result = run_backtest(ordered, signals, starting_cash=starting_cash, rates=rates)
-    by_day = {snap.session: snap for snap in result.snapshots}
-    baseline = starting_cash
-    metrics = []
-    for label, dates in partitions.items():
-        selected = tuple(by_day[d] for d in dates)
-        period = _metrics(label, selected, baseline, result)
-        metrics.append(period)
-        baseline = period.end_nav
-    return ValidationReport(split, chosen, tuple(metrics), result, signals)
+    metrics = _period_metrics(result, split, starting_cash)
+    return ValidationReport(split, best, metrics, result, signals)
 
 
 def write_report(report: ValidationReport, output_dir: str | Path) -> tuple[Path, Path]:
-    """Deterministically export only period metrics and chosen parameters."""
+    """Write deterministic JSON and CSV; no prices or proprietary market data exported."""
     directory = Path(output_dir)
     directory.mkdir(parents=True, exist_ok=True)
-    rows = [m.as_dict() for m in report.metrics]
+    rows = [metric.as_dict() for metric in report.metrics]
     payload = {
         "train_end": report.split.train_end.isoformat(),
         "validation_end": report.split.validation_end.isoformat(),
@@ -219,10 +258,9 @@ def write_report(report: ValidationReport, output_dir: str | Path) -> tuple[Path
     }
     json_path = directory / "momentum_validation.json"
     csv_path = directory / "momentum_validation.csv"
-    json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
-                         encoding="utf-8")
-    with csv_path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+    json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    with csv_path.open("w", newline="", encoding="utf-8") as file:
+        writer = csv.DictWriter(file, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
     return json_path, csv_path
