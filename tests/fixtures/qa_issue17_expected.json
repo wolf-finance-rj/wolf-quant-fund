@@ -1,0 +1,36 @@
+{
+  "scenario": "monthly_multistrategy_long_short_v1",
+  "starting_cash": "1000.00",
+  "rates": {"transaction": "0.0015", "short_borrow_annual": "0.02"},
+  "bars": [
+    {"date": "2026-01-30", "asset": "PETR4", "open": "10", "close": "10"},
+    {"date": "2026-01-30", "asset": "VALE3", "open": "20", "close": "20"},
+    {"date": "2026-02-02", "asset": "PETR4", "open": "10", "close": "11"},
+    {"date": "2026-02-02", "asset": "VALE3", "open": "20", "close": "20"},
+    {"date": "2026-02-03", "asset": "PETR4", "open": "11", "close": "12"},
+    {"date": "2026-02-03", "asset": "VALE3", "open": "20", "close": "18"},
+    {"date": "2026-03-02", "asset": "PETR4", "open": "12", "close": "12"},
+    {"date": "2026-03-02", "asset": "VALE3", "open": "18", "close": "19"},
+    {"date": "2026-03-03", "asset": "PETR4", "open": "12", "close": "13"},
+    {"date": "2026-03-03", "asset": "VALE3", "open": "19", "close": "21"}
+  ],
+  "signals": [
+    {"date": "2026-01-30", "strategy": "momentum", "asset": "PETR4", "target": 10},
+    {"date": "2026-01-30", "strategy": "pairs", "asset": "VALE3", "target": -5},
+    {"date": "2026-02-03", "strategy": "momentum", "asset": "PETR4", "target": 5},
+    {"date": "2026-02-03", "strategy": "pairs", "asset": "VALE3", "target": 0}
+  ],
+  "expected_snapshots": [
+    {"date": "2026-01-30", "cash": "1000.00", "positions": {}, "nav": "1000.00", "transaction_costs": "0.00", "borrow_costs": "0.00"},
+    {"date": "2026-02-02", "cash": "999.70", "positions": {"PETR4": 10, "VALE3": -5}, "nav": "1009.70", "transaction_costs": "0.30", "borrow_costs": "0.00"},
+    {"date": "2026-02-03", "cash": "999.69", "positions": {"PETR4": 10, "VALE3": -5}, "nav": "1029.69", "transaction_costs": "0.00", "borrow_costs": "0.01"},
+    {"date": "2026-03-02", "cash": "969.33", "positions": {"PETR4": 5}, "nav": "1029.33", "transaction_costs": "0.23", "borrow_costs": "0.13"},
+    {"date": "2026-03-03", "cash": "969.33", "positions": {"PETR4": 5}, "nav": "1034.33", "transaction_costs": "0.00", "borrow_costs": "0.00"}
+  ],
+  "expected_trades": [
+    {"date": "2026-02-02", "asset": "PETR4", "quantity_delta": 10, "transaction_cost": "0.15"},
+    {"date": "2026-02-02", "asset": "VALE3", "quantity_delta": -5, "transaction_cost": "0.15"},
+    {"date": "2026-03-02", "asset": "PETR4", "quantity_delta": -5, "transaction_cost": "0.09"},
+    {"date": "2026-03-02", "asset": "VALE3", "quantity_delta": 5, "transaction_cost": "0.14"}
+  ]
+}

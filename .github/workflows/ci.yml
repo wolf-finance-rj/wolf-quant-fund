@@ -27,5 +27,11 @@ jobs:
         run: uv run ruff check .
       - name: Format
         run: uv run ruff format --check .
+      - name: Financial and temporal regression gates
+        run: >-
+          uv run pytest -q
+          tests/financial/test_qa_regressions.py
+          tests/contracts/test_qa_temporal.py
+          tests/integration/test_qa_offline_pipeline.py
       - name: Tests
         run: uv run pytest -q
