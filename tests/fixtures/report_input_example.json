@@ -1,0 +1,72 @@
+{
+  "fund_name": "Wolf Quant Fund",
+  "closing_id": "exemplo-2026-01",
+  "period_start": "2026-01-02",
+  "period_end": "2026-01-15",
+  "simulated": true,
+  "data_source": "Dados sintéticos de exemplo para testes (não são dados de mercado)",
+  "metrics": {
+    "starting_nav_brl": "100000000.00",
+    "ending_nav_brl": "100955000.00",
+    "total_return": 0.00955,
+    "benchmark_return": 0.0123,
+    "cdi_return": 0.00412,
+    "annualized_volatility": 0.04576626,
+    "max_drawdown": 0.00707524,
+    "total_transaction_costs_brl": "15000.00",
+    "trade_events_count": 4
+  },
+  "risk": {
+    "alert_level": "NORMAL",
+    "max_gross_exposure_ratio": 0.4512,
+    "max_long_exposure_ratio": 0.2256,
+    "max_short_exposure_ratio": 0.2256,
+    "violations": []
+  },
+  "strategy_contributions": {
+    "Pairs Trading": 0.00913,
+    "Caixa (CDI)": 0.00042
+  },
+  "nav_series": [
+    {
+      "session": "2026-01-02",
+      "nav_brl": "99985000.00"
+    },
+    {
+      "session": "2026-01-05",
+      "nav_brl": "100120000.00"
+    },
+    {
+      "session": "2026-01-06",
+      "nav_brl": "100350000.00"
+    },
+    {
+      "session": "2026-01-07",
+      "nav_brl": "100210000.00"
+    },
+    {
+      "session": "2026-01-08",
+      "nav_brl": "99870000.00"
+    },
+    {
+      "session": "2026-01-09",
+      "nav_brl": "99640000.00"
+    },
+    {
+      "session": "2026-01-12",
+      "nav_brl": "99910000.00"
+    },
+    {
+      "session": "2026-01-13",
+      "nav_brl": "100480000.00"
+    },
+    {
+      "session": "2026-01-14",
+      "nav_brl": "100730000.00"
+    },
+    {
+      "session": "2026-01-15",
+      "nav_brl": "100955000.00"
+    }
+  ]
+}
